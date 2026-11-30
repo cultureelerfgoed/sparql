@@ -1,0 +1,22 @@
+#+ name: handle-rijksmonumentnummer-zonder-filter
+#+ description: Wat is de handle van een rijksmonumentnummer gebaseerd op cho
+#+ endpoint: https://api.linkeddata.cultureelerfgoed.nl/datasets/rce/cho/sparql
+
+PREFIX ceo: <https://linkeddata.cultureelerfgoed.nl/def/ceo#>
+PREFIX graph: <https://linkeddata.cultureelerfgoed.nl/graph/>
+prefix skos: <http://www.w3.org/2004/02/skos/core#>
+
+SELECT ?cho ?cultuurhistorischObjectNummer ?rijksmonumentnummer
+       (IRI(CONCAT("https://monumentenregister.cultureelerfgoed.nl/monumenten/",
+                   STR(?rijksmonumentnummer))) AS ?monumentenregister)
+       (IRI(CONCAT("https://hdl.handle.net/21.12144/",
+                   STR(?cultuurhistorischObjectNummer))) AS ?handle)
+WHERE {
+  GRAPH graph:instanties-rce {
+    ?cho a ceo:Rijksmonument ;
+          ceo:heeftJuridischeStatus <https://data.cultureelerfgoed.nl/term/id/rn/2/b2d9a59a-fe1e-4552-9a05-3c2acddff864>;
+         ceo:cultuurhistorischObjectnummer ?cultuurhistorischObjectNummer ;
+         ceo:rijksmonumentnummer ?rijksmonumentnummer .
+        }
+}
+#LIMIT 10
