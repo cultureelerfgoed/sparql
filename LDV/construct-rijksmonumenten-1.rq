@@ -1,0 +1,74 @@
+#+ name: construct-rijksmonumenten-1
+#+ endpoint: https://api.linkeddata.cultureelerfgoed.nl/datasets/rce/cho/sparql
+
+prefix skos:  <http://www.w3.org/2004/02/skos/core#>
+prefix ceo:   <https://linkeddata.cultureelerfgoed.nl/def/ceo#>
+prefix graph: <https://linkeddata.cultureelerfgoed.nl/graph/>
+prefix rn:    <https://data.cultureelerfgoed.nl/term/id/rn/2/>
+
+construct {
+  $this ?p1 ?o1 .
+  $this ceo:rijksmonumentnummer ?url .
+  ?o1 ?p2 ?o2 .
+  ?o2 ?p3 ?o3 .
+}
+where {
+  graph graph:instanties-rce {
+    {
+      select distinct $this {
+        $this a ceo:Rijksmonument ;
+              ceo:heeftJuridischeStatus rn:b2d9a59a-fe1e-4552-9a05-3c2acddff864 ; # rijksmonument
+              ceo:cultuurhistorischObjectnummer ?choNummer ;
+              ceo:rijksmonumentnummer ?nummer .
+
+        values ?brug {
+          # functies
+          rn:4c929499-3065-400d-ab76-1fa7913dc38e  # Brug(C)
+          rn:80130ad7-ec2c-493c-be2a-0defce19c780  # Brug(L)
+          rn:bda8b48a-cbc4-43d5-b918-32828b26f517  # Verkeersbrug
+          rn:bef878b0-e8a2-43be-b8bc-918da9e7f340  # Voetgangersbrug
+          rn:2e393dda-181f-4c20-a08b-f885c80c7903  # Spoorbrug
+          rn:1cf766e2-a2a3-4b51-91c0-782210f71006  # Toegangsbrug
+          rn:0a6d8fc8-b348-4ed5-a219-5dcf7ed11920  # Doorlaatbrug
+          rn:b8a91e0a-af0b-4e25-a8cd-5508af0b038a  # Verdedigingsbrug
+          rn:2a8d93e9-c952-4a25-afe4-7138789b0cd2  # Vestingbrug(B)
+          rn:14c2f4c5-9794-4849-9797-547ee9f74801  # Veebrug
+          rn:955c154e-9ff3-41bf-82f3-2b597fa4b43f  # Viaduct
+          # typen
+          rn:9eab23b9-0523-4ecf-bef8-d19efd4d15d3  # Ophaalbrug (C)
+          rn:0c4eca90-2de1-4209-9842-444884ec9b10  # Boogbrug
+          rn:1d549488-eea7-4609-96fc-e45335cdcad5  # Balkbrug
+          rn:147dc84f-d798-46ce-9f58-30adf47b9c44  # Basculebrug
+          rn:0751353b-b213-4d5f-b285-0635262fa0d6  # Draaibrug
+          rn:903cda7b-a626-4a8b-b602-9453c8620362  # Hefbrug
+          rn:9b8c7e95-05ba-4389-9be6-c1392be55fbc  # Sluisbrug
+          rn:db6a6190-c495-4383-a6d5-857ea46061f5  # Rolbrug
+          rn:f6900895-2254-4b35-8cff-c35a0f9c9146  # Vollewandliggerbrug
+          rn:aa58d722-6c63-4b0e-b106-7e0d556ee5a1  # Baileybrug
+          rn:3699e567-1ffc-4f6e-bb20-80c71cb763cb  # Hangbrug
+          rn:6a76d56a-d1cc-41d3-87d1-c23f8a4ce8f8  # Staafboogbrug
+        }
+        {
+          $this ceo:heeftOorspronkelijkeFunctie/ceo:heeftFunctieNaam ?brug .
+        } union {
+          $this ceo:heeftHuidigeFunctie/ceo:heeftFunctieNaam ?brug .
+        } union {
+          $this ceo:heeftType ?typeObj .
+          ?typeObj ceo:formeelStandpunt true ;
+                   ceo:heeftTypeNaam ?brug .
+        }
+      }
+    }
+
+    $this ?p1 ?o1 .
+    filter(?p1 != ceo:rijksmonumentnummer)
+    $this ceo:rijksmonumentnummer ?nummer .
+    bind(concat('https://monumentenregister.cultureelerfgoed.nl/monumenten/', str(?nummer)) as ?url)
+
+    optional {
+      ?o1 ?p2 ?o2 .
+      filter(?p1 not in (ceo:bevatObject, ceo:isHoofdobjectVanComplex, ceo:isOnderdeelVanComplex))
+      optional { ?o2 ?p3 ?o3 . }
+    }
+  }
+}

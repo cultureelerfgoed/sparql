@@ -1,63 +1,67 @@
 #+ name: construct-rijksmonumenten
 #+ endpoint: https://api.linkeddata.cultureelerfgoed.nl/datasets/rce/cho/sparql
 
-prefix skos: <http://www.w3.org/2004/02/skos/core#>
-prefix ceo: <https://linkeddata.cultureelerfgoed.nl/def/ceo#>
-prefix graph: <https://linkeddata.cultureelerfgoed.nl/graph/>
+# CONSTRUCT: alleen de adressen van alle rijksmonumenten (juridische status = rijksmonument).
+# Per rijksmonument het nummer en de adressen; per adres de adresvelden,
+# de HUIDIGE gemeente (via TOOI) en de provincie, als naam.
+# Endpoint: RCE CHO (Linked Data Voorziening). Pagineer met LIMIT/OFFSET.
 
-construct {
-  $this ?p1 ?o1 .
-  $this ceo:rijksmonumentnummer ?url .
-  ?o1 ?p2 ?o2 .
-  ?o2 ?p3 ?o3 .
+PREFIX ceo:  <https://linkeddata.cultureelerfgoed.nl/def/ceo#>
+PREFIX tooi: <https://identifier.overheid.nl/tooi/def/ont/>
+PREFIX prov: <http://www.w3.org/ns/prov#>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+PREFIX ex:   <https://example.org/def#>
+
+CONSTRUCT {
+  ?cho ceo:rijksmonumentnummer ?rmn ;
+       ex:adres ?bag .
+
+  ?bag ceo:openbareRuimte ?straat ;
+       ceo:huisnummer ?huisnummer ;
+       ceo:huisletter ?huisletter ;
+       ceo:huisnummerToevoeging ?huisnummertoevoeging ;
+       ceo:volledigAdres ?volledigAdres ;
+       ceo:postcode ?postcode ;
+       ceo:woonplaatsnaam ?woonplaats ;
+       ex:gemeente ?gemeente ;
+       ex:provincie ?provincie .
 }
-where {
-  graph graph:instanties-rce {
-    {
-      select distinct $this {
-        $this a ceo:Rijksmonument ;
-              ceo:cultuurhistorischObjectnummer ?cultuurhistorischObjectnummer ;
-              ceo:rijksmonumentnummer ?rijksmonumentnummer ;
-              ceo:heeftBasisregistratieRelatie ?basisRelatie .
-
-        # Provincie Utrecht
-        ?basisRelatie ceo:heeftProvincie ?prov .
-        graph graph:owms {
-          ?prov skos:prefLabel ?provincie .
-        }
-        filter(str(?provincie) = "Utrecht")
-
-        # BAG optioneel: monumenten zonder BAG blijven erin
-        optional {
-          ?basisRelatie ceo:heeftBAGRelatie ?bagRelatie .
-          ?bagRelatie ceo:woonplaatsnaam ?woonplaatsnaam2 .
-        }
-        bind(?woonplaatsnaam as ?woonplaatsnaam1)
-        filter(!bound(?woonplaatsnaam1) || ?woonplaatsnaam1 = ?woonplaatsnaam2)
-
-        bind(?gemeentecode as ?gemeentecode1)
-        optional { ?basisRelatie ceo:heeftBRKRelatie/ceo:gemeentecode ?gemeentecode2 . }
-        filter(!bound(?gemeentecode1) || ?gemeentecode1 = ?gemeentecode2)
-
-        bind(?gemeentenaam as ?gemeentenaam1)
-        optional { ?basisRelatie ceo:heeftGemeente ?gemeentenaam2 . }
-        filter(!bound(?gemeentenaam1) || ?gemeentenaam1 = ?gemeentenaam2)
-
-        bind(?provinciecode as ?provinciecode1)
-        optional { ?basisRelatie ceo:heeftBRKRelatie/ceo:provinciecode ?provinciecode2 . }
-        filter(!bound(?provinciecode1) || ?provinciecode1 = ?provinciecode2)
-      }
-    }
-
-    $this ?p1 ?o1 .
-    filter(?p1 != ceo:rijksmonumentnummer)
-    $this ceo:rijksmonumentnummer ?rijksmonumentnummer .
-    bind(concat('https://monumentenregister.cultureelerfgoed.nl/monumenten/', str(?rijksmonumentnummer)) as ?url)
-
-    optional {
-      filter(?p1 not in (ceo:bevatObject, ceo:isHoofdobjectVanComplex, ceo:isOnderdeelVanComplex))
-      ?o1 ?p2 ?o2 .
-      optional { ?o2 ?p3 ?o3 . }
+WHERE {
+  GRAPH <https://linkeddata.cultureelerfgoed.nl/graph/instanties-rce> {
+    ?cho a ceo:Rijksmonument ;
+         ceo:rijksmonumentnummer ?rmn ;
+         # juridische status = rijksmonument
+         ceo:heeftJuridischeStatus <https://data.cultureelerfgoed.nl/term/id/rn/2/b2d9a59a-fe1e-4552-9a05-3c2acddff864> ;
+         ceo:heeftBasisregistratieRelatie ?br .
+    ?br ceo:heeftBAGRelatie ?bag .
+    OPTIONAL { ?br ceo:heeftGemeente ?gemOwms }
+    OPTIONAL { ?br ceo:heeftProvincie ?provOwms }
+    OPTIONAL { ?bag ceo:openbareRuimte ?straat }
+    # ceo:huisnummer bevat ook letter/toevoeging (bv. "1 M 09"); alleen de voorloopcijfers overnemen
+    OPTIONAL { ?bag ceo:huisnummer ?huisnummerRuw
+               BIND(REPLACE(?huisnummerRuw, "^([0-9]+).*$", "$1") AS ?huisnummer) }
+    OPTIONAL { ?bag ceo:huisletter ?huisletter }
+    OPTIONAL { ?bag ceo:huisnummerToevoeging ?huisnummertoevoeging }
+    OPTIONAL { ?bag ceo:volledigAdres ?volledigAdres }
+    OPTIONAL { ?bag ceo:postcode ?postcode }
+    OPTIONAL { ?bag ceo:woonplaatsnaam ?woonplaats }
+  }
+  # OWMS-gemeente -> TOOI -> huidige gemeente (herindelingen volgen tot een gemeente zonder einddatum)
+  OPTIONAL {
+    { SELECT ?gemOwms ?gemeente WHERE {
+        GRAPH <https://linkeddata.cultureelerfgoed.nl/rce/tooi/graph/gemeenten> {
+          ?tooiOud tooi:owmsId ?owmsId .
+          BIND(IRI(STR(?owmsId)) AS ?gemOwms)
+          ?tooiOud (^prov:invalidated/(prov:generated|prov:used))* ?gemeenteTooi .
+          FILTER NOT EXISTS { ?gemeenteTooi tooi:einddatum ?eind }
+          ?gemeenteTooi tooi:officieleNaamExclSoort ?gemeente .
+        } } }
+  }
+  OPTIONAL {
+    GRAPH <https://linkeddata.cultureelerfgoed.nl/graph/owms> {
+      ?provOwms rdfs:label ?provLabel .
+      FILTER(!STRSTARTS(STR(?provLabel), "Provincie "))
+      BIND(STR(?provLabel) AS ?provincie)
     }
   }
 }
