@@ -1,31 +1,247 @@
 #+ name: Query-4
-#+ endpoint: https://api.linkeddata.cultureelerfgoed.nl/datasets/rce/cho/services/cho/sparql
+#+ endpoint: https://api.linkeddata.cultureelerfgoed.nl/datasets/rce/cho/sparql
 
-PREFIX graph: <https://linkeddata.cultureelerfgoed.nl/graph/>
-PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
-PREFIX skos: <http://www.w3.org/2004/02/skos/core#>
 PREFIX ceo: <https://linkeddata.cultureelerfgoed.nl/def/ceo#>
-PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
-PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
 
-SELECT ?provincie ?periode (count(distinct(?rijksmonument)) as ?aantal_rijksmonumenten)
-
+# Beeldbank — rijksmonument opzoeken in de LDV (rce/cho), voor invoerders in Nexus. Engine: Speedy.
+# API-variabelen (String Literal, niet verplicht, geen default):
+#   $rijksmonumentnummer $complexnummer $straat $huisnummer $toevoeging $postcode $plaats $gemeente $provincie $naam
+#   Met $rijksmonumentnummer: directe opzoeking, overige velden genegeerd.
+#   Met $complexnummer: alle monumenten van het complex (hoofdobject + onderdelen); overige velden verfijnen.
+#   Anders minimaal één van $straat, $postcode of $naam; de overige verfijnen.
+# Zoeken (straat, plaats, gemeente, provincie, naam):
+#   - exact: hoofdletters, accenten, spaties, leestekens tellen niet mee; deel van de naam volstaat;
+#     '1e'='eerste' (ook 2e, 3e) en 'st'='sint' aan het begin;
+#   - fonetisch (altijd mee): ck/c/k, ch/g, d/t/dt/th, f/v/ph, s/z, ij/ei/y, aa/ae, oo/oe/o, dubbele medeklinkers.
+#   matchtype = 'exact' als alle ingevulde velden exact passen, anders 'fonetisch'. Exacte treffers eerst.
+# Huisnummer: alleen cijfers vergelijken; '5B', '5 b', '20-1' -> letter/toevoeging telt mee.
+# Postcode: 'begint met'.
+# Uitvoer: één rij per monument (max. 100); gevondenAdressen = passende adressen; alleAdressen = alle actuele BAG-adressen.
+# Monumenten zonder BAG-adres: alleen te vinden op naam (adreskolommen leeg).
+SELECT ?monumentnummer ?rijksmonument ?matchtype
+       (SAMPLE(?aggNamen) AS ?monumentNamen) (SAMPLE(?aggGevonden) AS ?gevondenAdressen)
+       (SAMPLE(?aggGemeenten) AS ?gemeenten) (SAMPLE(?aggProvincies) AS ?provincies)
+       (COUNT(DISTINCT ?bagAlle) AS ?aantalAdressen)
+       (GROUP_CONCAT(DISTINCT ?adresAlle; SEPARATOR=" | ") AS ?alleAdressen)
 WHERE {
-  GRAPH graph:instanties-rce{
-  ?rijksmonument a ceo:Rijksmonument;
-  ceo:heeftBasisregistratieRelatie/ceo:heeftProvincie ?prov;
-  ceo:datumInschrijvingInMonumentenregister ?inschrijving}
-  
-  MINUS {?rijksmonument ceo:heeftJuridischeStatus <https://data.cultureelerfgoed.nl/term/id/rn/3e79bb7c-b459-4998-a9ed-78d91d069227>}
-  ?prov skos:prefLabel ?provincie
-  BIND(year(xsd:dateTime(?inschrijving)) as ?jaarInschrijving)
-  
+  {
+    SELECT ?monumentnummer ?rijksmonument
+           (IF(MAX(IF(?exact, 1, 0)) = 1, "exact", "fonetisch") AS ?matchtype)
+           (GROUP_CONCAT(DISTINCT ?monumentNaam; SEPARATOR=" | ")  AS ?aggNamen)
+           (GROUP_CONCAT(DISTINCT ?adres; SEPARATOR=" | ")         AS ?aggGevonden)
+           (GROUP_CONCAT(DISTINCT ?gemeenteNaam; SEPARATOR=" | ")  AS ?aggGemeenten)
+           (GROUP_CONCAT(DISTINCT ?provincieNaam; SEPARATOR=" | ") AS ?aggProvincies)
+    WHERE {
+      {
+        # ===== A. monumenten met BAG-adres =====
+        BIND(REPLACE(COALESCE(STR($rijksmonumentnummer), ""), "[^0-9]", "") AS ?qNrA)
+        FILTER(?qNrA = "")
+        # A1. snelle voorselectie van adressen: op postcode (+ straat), anders op straat, anders op monumentnaam
+        {
+          SELECT DISTINCT ?bag ?sStraat WHERE {
+            {
+              # binnen een complex (straat en postcode verfijnen)
+              BIND(REPLACE(COALESCE(STR($complexnummer), ""), "[^0-9]", "") AS ?qCx0)
+              ?cx0 ceo:complexnummer ?qCx0 .
+              { ?rm0 ceo:isOnderdeelVanComplex ?cx0 } UNION { ?rm0 ceo:isHoofdobjectVanComplex ?cx0 }
+              ?rm0 ceo:heeftBasisregistratieRelatie/ceo:heeftBAGRelatie ?bag .
+              ?bag ceo:openbareRuimte ?s0 .
+              OPTIONAL { ?bag ceo:postcode ?pc0 }
+              BIND(UCASE(REPLACE(COALESCE(STR($postcode), ""), "\\s", "")) AS ?qPc0)
+              FILTER(?qPc0 = "" || STRSTARTS(COALESCE(STR(?pc0), ""), ?qPc0))
+              BIND(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(LCASE(COALESCE(STR($straat), "")), "à", "a"), "á", "a"), "â", "a"), "ä", "a"), "è", "e"), "é", "e"), "ê", "e"), "ë", "e"), "ì", "i"), "í", "i"), "î", "i"), "ï", "i"), "ò", "o"), "ó", "o"), "ô", "o"), "ö", "o"), "ù", "u"), "ú", "u"), "û", "u"), "ü", "u"), "’", ""), "‘", ""), "[^a-z0-9]+", "") AS ?n_straat)
+              BIND(IF(?n_straat != "", REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(?n_straat, "^(1e|eerste)", "!F!"), "^(2e|tweede)", "!T!"), "^(3e|derde)", "!D!"), "^(sint|st)", "!S!"), "([a-z0-9])", "$1~"), "~$", ""), "a", "(a|[^a-z0-9 ]{1,3})"), "e", "(e|[^a-z0-9 ]{1,3})"), "i", "(i|[^a-z0-9 ]{1,3})"), "o", "(o|[^a-z0-9 ]{1,3})"), "u", "(u|[^a-z0-9 ]{1,3})"), "!F!", "(1e|eerste)~"), "!T!", "(2e|tweede)~"), "!D!", "(3e|derde)~"), "!S!", "(st|sint)~"), "~$", ""), "~", "[^a-z0-9]*"), "") AS ?pn_straat)
+              BIND(IF(?n_straat != "", REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(?n_straat, "^(1e|eerste)", "!"), "^(2e|tweede)", "@"), "^(3e|derde)", "%"), "^(sint|st)", "&"), "([b-df-hj-np-tv-z])\\1", "$1"), "sch", "SG"), "sh$", "SG"), "ch", "G"), "ck", "K"), "ph", "F"), "th", "T"), "dt", "T"), "ij", "Y"), "ei", "Y"), "ey", "Y"), "ae", "A"), "aa", "A"), "au", "W"), "ou", "W"), "oe", "Q"), "oo", "O"), "ee", "E"), "uu", "U"), "c", "K"), "k", "K"), "q", "K"), "g", "G"), "d", "T"), "t", "T"), "f", "F"), "v", "F"), "z", "S"), "s", "S"), "y", "Y"), "a", "A"), "o", "O"), "e", "E"), "u", "U"), "i", "I"), "([A-Za-z0-9!@%&])", "$1~"), "([bhjlmnprwx])~", "$1+~"), "G", "(ch|g)+"), "K", "(ck|c|k|q)+"), "F", "(ph|f|v)+"), "T", "(dt|th|d|t)+"), "S", "(z|s)+"), "Y", "(ij|ei|ey|y|[^a-z0-9 ]{1,3})"), "A", "(ae|aa|a|[^a-z0-9 ]{1,3})"), "W", "(au|ou)"), "Q", "(oe|oo|o|u)"), "O", "(oo|oe|o|[^a-z0-9 ]{1,3})"), "E", "(ee|e|[^a-z0-9 ]{1,3})"), "U", "(uu|u|[^a-z0-9 ]{1,3})"), "I", "(ie|i|y|[^a-z0-9 ]{1,3})"), "!", "(1e|eerste)"), "@", "(2e|tweede)"), "%", "(3e|derde)"), "&", "(st|sint)"), "~$", ""), "~", "[^a-z0-9]*"), "") AS ?pf_straat)
+              BIND(IF(?pn_straat = "", 0, IF(REGEX(LCASE(STR(?s0)), ?pn_straat), 2, IF(REGEX(LCASE(STR(?s0)), ?pf_straat), 1, -1))) AS ?sStraat)
+              FILTER(?sStraat >= 0)
+            }
+            UNION
+            {
+              BIND(UCASE(REPLACE(COALESCE(STR($postcode), ""), "\\s", "")) AS ?qPc1)
+              BIND(REPLACE(COALESCE(STR($complexnummer), ""), "[^0-9]", "") AS ?qCx1)
+              FILTER(?qPc1 != "" && ?qCx1 = "")
+              BIND(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(LCASE(COALESCE(STR($straat), "")), "à", "a"), "á", "a"), "â", "a"), "ä", "a"), "è", "e"), "é", "e"), "ê", "e"), "ë", "e"), "ì", "i"), "í", "i"), "î", "i"), "ï", "i"), "ò", "o"), "ó", "o"), "ô", "o"), "ö", "o"), "ù", "u"), "ú", "u"), "û", "u"), "ü", "u"), "’", ""), "‘", ""), "[^a-z0-9]+", "") AS ?n_straat)
+              BIND(IF(?n_straat != "", REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(?n_straat, "^(1e|eerste)", "!F!"), "^(2e|tweede)", "!T!"), "^(3e|derde)", "!D!"), "^(sint|st)", "!S!"), "([a-z0-9])", "$1~"), "~$", ""), "a", "(a|[^a-z0-9 ]{1,3})"), "e", "(e|[^a-z0-9 ]{1,3})"), "i", "(i|[^a-z0-9 ]{1,3})"), "o", "(o|[^a-z0-9 ]{1,3})"), "u", "(u|[^a-z0-9 ]{1,3})"), "!F!", "(1e|eerste)~"), "!T!", "(2e|tweede)~"), "!D!", "(3e|derde)~"), "!S!", "(st|sint)~"), "~$", ""), "~", "[^a-z0-9]*"), "") AS ?pn_straat)
+              BIND(IF(?n_straat != "", REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(?n_straat, "^(1e|eerste)", "!"), "^(2e|tweede)", "@"), "^(3e|derde)", "%"), "^(sint|st)", "&"), "([b-df-hj-np-tv-z])\\1", "$1"), "sch", "SG"), "sh$", "SG"), "ch", "G"), "ck", "K"), "ph", "F"), "th", "T"), "dt", "T"), "ij", "Y"), "ei", "Y"), "ey", "Y"), "ae", "A"), "aa", "A"), "au", "W"), "ou", "W"), "oe", "Q"), "oo", "O"), "ee", "E"), "uu", "U"), "c", "K"), "k", "K"), "q", "K"), "g", "G"), "d", "T"), "t", "T"), "f", "F"), "v", "F"), "z", "S"), "s", "S"), "y", "Y"), "a", "A"), "o", "O"), "e", "E"), "u", "U"), "i", "I"), "([A-Za-z0-9!@%&])", "$1~"), "([bhjlmnprwx])~", "$1+~"), "G", "(ch|g)+"), "K", "(ck|c|k|q)+"), "F", "(ph|f|v)+"), "T", "(dt|th|d|t)+"), "S", "(z|s)+"), "Y", "(ij|ei|ey|y|[^a-z0-9 ]{1,3})"), "A", "(ae|aa|a|[^a-z0-9 ]{1,3})"), "W", "(au|ou)"), "Q", "(oe|oo|o|u)"), "O", "(oo|oe|o|[^a-z0-9 ]{1,3})"), "E", "(ee|e|[^a-z0-9 ]{1,3})"), "U", "(uu|u|[^a-z0-9 ]{1,3})"), "I", "(ie|i|y|[^a-z0-9 ]{1,3})"), "!", "(1e|eerste)"), "@", "(2e|tweede)"), "%", "(3e|derde)"), "&", "(st|sint)"), "~$", ""), "~", "[^a-z0-9]*"), "") AS ?pf_straat)
+              ?bag ceo:postcode ?pc1 .
+              FILTER(STRSTARTS(STR(?pc1), ?qPc1))
+              ?bag ceo:openbareRuimte ?s1 .
+              BIND(IF(?pn_straat = "", 0, IF(REGEX(LCASE(STR(?s1)), ?pn_straat), 2, IF(REGEX(LCASE(STR(?s1)), ?pf_straat), 1, -1))) AS ?sStraat)
+              FILTER(?sStraat >= 0)
+            }
+            UNION
+            {
+              BIND(UCASE(REPLACE(COALESCE(STR($postcode), ""), "\\s", "")) AS ?qPc2)
+              BIND(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(LCASE(COALESCE(STR($straat), "")), "à", "a"), "á", "a"), "â", "a"), "ä", "a"), "è", "e"), "é", "e"), "ê", "e"), "ë", "e"), "ì", "i"), "í", "i"), "î", "i"), "ï", "i"), "ò", "o"), "ó", "o"), "ô", "o"), "ö", "o"), "ù", "u"), "ú", "u"), "û", "u"), "ü", "u"), "’", ""), "‘", ""), "[^a-z0-9]+", "") AS ?n_straat)
+              BIND(IF(?n_straat != "", REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(?n_straat, "^(1e|eerste)", "!F!"), "^(2e|tweede)", "!T!"), "^(3e|derde)", "!D!"), "^(sint|st)", "!S!"), "([a-z0-9])", "$1~"), "~$", ""), "a", "(a|[^a-z0-9 ]{1,3})"), "e", "(e|[^a-z0-9 ]{1,3})"), "i", "(i|[^a-z0-9 ]{1,3})"), "o", "(o|[^a-z0-9 ]{1,3})"), "u", "(u|[^a-z0-9 ]{1,3})"), "!F!", "(1e|eerste)~"), "!T!", "(2e|tweede)~"), "!D!", "(3e|derde)~"), "!S!", "(st|sint)~"), "~$", ""), "~", "[^a-z0-9]*"), "") AS ?pn_straat)
+              BIND(IF(?n_straat != "", REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(?n_straat, "^(1e|eerste)", "!"), "^(2e|tweede)", "@"), "^(3e|derde)", "%"), "^(sint|st)", "&"), "([b-df-hj-np-tv-z])\\1", "$1"), "sch", "SG"), "sh$", "SG"), "ch", "G"), "ck", "K"), "ph", "F"), "th", "T"), "dt", "T"), "ij", "Y"), "ei", "Y"), "ey", "Y"), "ae", "A"), "aa", "A"), "au", "W"), "ou", "W"), "oe", "Q"), "oo", "O"), "ee", "E"), "uu", "U"), "c", "K"), "k", "K"), "q", "K"), "g", "G"), "d", "T"), "t", "T"), "f", "F"), "v", "F"), "z", "S"), "s", "S"), "y", "Y"), "a", "A"), "o", "O"), "e", "E"), "u", "U"), "i", "I"), "([A-Za-z0-9!@%&])", "$1~"), "([bhjlmnprwx])~", "$1+~"), "G", "(ch|g)+"), "K", "(ck|c|k|q)+"), "F", "(ph|f|v)+"), "T", "(dt|th|d|t)+"), "S", "(z|s)+"), "Y", "(ij|ei|ey|y|[^a-z0-9 ]{1,3})"), "A", "(ae|aa|a|[^a-z0-9 ]{1,3})"), "W", "(au|ou)"), "Q", "(oe|oo|o|u)"), "O", "(oo|oe|o|[^a-z0-9 ]{1,3})"), "E", "(ee|e|[^a-z0-9 ]{1,3})"), "U", "(uu|u|[^a-z0-9 ]{1,3})"), "I", "(ie|i|y|[^a-z0-9 ]{1,3})"), "!", "(1e|eerste)"), "@", "(2e|tweede)"), "%", "(3e|derde)"), "&", "(st|sint)"), "~$", ""), "~", "[^a-z0-9]*"), "") AS ?pf_straat)
+              BIND(REPLACE(COALESCE(STR($complexnummer), ""), "[^0-9]", "") AS ?qCx2)
+              FILTER(?qPc2 = "" && ?n_straat != "" && ?qCx2 = "")
+              ?bag ceo:openbareRuimte ?s2 .
+              BIND(IF(?pn_straat = "", 0, IF(REGEX(LCASE(STR(?s2)), ?pn_straat), 2, IF(REGEX(LCASE(STR(?s2)), ?pf_straat), 1, -1))) AS ?sStraat)
+              FILTER(?sStraat >= 0)
+            }
+            UNION
+            {
+              # alleen monumentnaam (geen postcode en geen straat)
+              BIND(UCASE(REPLACE(COALESCE(STR($postcode), ""), "\\s", "")) AS ?qPc3)
+              BIND(LCASE(COALESCE(STR($straat), "")) AS ?qStr3)
+              BIND(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(LCASE(COALESCE(STR($naam), "")), "à", "a"), "á", "a"), "â", "a"), "ä", "a"), "è", "e"), "é", "e"), "ê", "e"), "ë", "e"), "ì", "i"), "í", "i"), "î", "i"), "ï", "i"), "ò", "o"), "ó", "o"), "ô", "o"), "ö", "o"), "ù", "u"), "ú", "u"), "û", "u"), "ü", "u"), "’", ""), "‘", ""), "[^a-z0-9]+", "") AS ?n_naam)
+              BIND(IF(?n_naam != "", REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(?n_naam, "^(1e|eerste)", "!F!"), "^(2e|tweede)", "!T!"), "^(3e|derde)", "!D!"), "^(sint|st)", "!S!"), "([a-z0-9])", "$1~"), "~$", ""), "a", "(a|[^a-z0-9 ]{1,3})"), "e", "(e|[^a-z0-9 ]{1,3})"), "i", "(i|[^a-z0-9 ]{1,3})"), "o", "(o|[^a-z0-9 ]{1,3})"), "u", "(u|[^a-z0-9 ]{1,3})"), "!F!", "(1e|eerste)~"), "!T!", "(2e|tweede)~"), "!D!", "(3e|derde)~"), "!S!", "(st|sint)~"), "~$", ""), "~", "[^a-z0-9]*"), "") AS ?pn_naam)
+              BIND(IF(?n_naam != "", REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(?n_naam, "^(1e|eerste)", "!"), "^(2e|tweede)", "@"), "^(3e|derde)", "%"), "^(sint|st)", "&"), "([b-df-hj-np-tv-z])\\1", "$1"), "sch", "SG"), "sh$", "SG"), "ch", "G"), "ck", "K"), "ph", "F"), "th", "T"), "dt", "T"), "ij", "Y"), "ei", "Y"), "ey", "Y"), "ae", "A"), "aa", "A"), "au", "W"), "ou", "W"), "oe", "Q"), "oo", "O"), "ee", "E"), "uu", "U"), "c", "K"), "k", "K"), "q", "K"), "g", "G"), "d", "T"), "t", "T"), "f", "F"), "v", "F"), "z", "S"), "s", "S"), "y", "Y"), "a", "A"), "o", "O"), "e", "E"), "u", "U"), "i", "I"), "([A-Za-z0-9!@%&])", "$1~"), "([bhjlmnprwx])~", "$1+~"), "G", "(ch|g)+"), "K", "(ck|c|k|q)+"), "F", "(ph|f|v)+"), "T", "(dt|th|d|t)+"), "S", "(z|s)+"), "Y", "(ij|ei|ey|y|[^a-z0-9 ]{1,3})"), "A", "(ae|aa|a|[^a-z0-9 ]{1,3})"), "W", "(au|ou)"), "Q", "(oe|oo|o|u)"), "O", "(oo|oe|o|[^a-z0-9 ]{1,3})"), "E", "(ee|e|[^a-z0-9 ]{1,3})"), "U", "(uu|u|[^a-z0-9 ]{1,3})"), "I", "(ie|i|y|[^a-z0-9 ]{1,3})"), "!", "(1e|eerste)"), "@", "(2e|tweede)"), "%", "(3e|derde)"), "&", "(st|sint)"), "~$", ""), "~", "[^a-z0-9]*"), "") AS ?pf_naam)
+              BIND(REPLACE(COALESCE(STR($complexnummer), ""), "[^0-9]", "") AS ?qCx3)
+              FILTER(?qPc3 = "" && ?qStr3 = "" && ?n_naam != "" && ?qCx3 = "")
+              ?rm3 ceo:heeftNaam/ceo:naam ?n3 .
+              BIND(IF(?pn_naam = "", 0, IF(REGEX(LCASE(STR(?n3)), ?pn_naam), 2, IF(REGEX(LCASE(STR(?n3)), ?pf_naam), 1, -1))) AS ?sNaam3)
+              FILTER(?sNaam3 >= 0)
+              ?rm3 ceo:heeftBasisregistratieRelatie/ceo:heeftBAGRelatie ?bag .
+              BIND(0 AS ?sStraat)
+            }
+          }
+        }
 
-  BIND (
-   IF(?jaarInschrijving > 1960 && ?jaarInschrijving <= 1973, "Piek 1", 
-    IF(?jaarInschrijving >= 1997 && ?jaarInschrijving <= 2002, "Piek 2", "Buiten pieken")) AS ?periode)
- 
+        # A2. huisnummer en toevoeging ("5B", "5 b", "20-1": wat na de cijfers staat telt als toevoeging)
+        BIND(COALESCE(STR($huisnummer), "") AS ?hnrIn)
+        BIND(IF(REGEX(?hnrIn, "^\\s*[0-9]"), REPLACE(?hnrIn, "^\\s*([0-9]+).*$", "$1"), "") AS ?qHnr)
+        BIND(LCASE(REPLACE(IF(REGEX(?hnrIn, "^\\s*[0-9]"), REPLACE(?hnrIn, "^\\s*[0-9]+", ""), ?hnrIn), "[^A-Za-z0-9]", "")) AS ?qHnrRest)
+        BIND(LCASE(REPLACE(COALESCE(STR($toevoeging), ""), "[^A-Za-z0-9]", "")) AS ?qToevVeld)
+        BIND(IF(?qToevVeld != "", ?qToevVeld, ?qHnrRest) AS ?qToev)
+        BIND(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(LCASE(COALESCE(STR($plaats), "")), "à", "a"), "á", "a"), "â", "a"), "ä", "a"), "è", "e"), "é", "e"), "ê", "e"), "ë", "e"), "ì", "i"), "í", "i"), "î", "i"), "ï", "i"), "ò", "o"), "ó", "o"), "ô", "o"), "ö", "o"), "ù", "u"), "ú", "u"), "û", "u"), "ü", "u"), "’", ""), "‘", ""), "[^a-z0-9]+", "") AS ?n_plaats)
+        BIND(IF(?n_plaats != "", REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(?n_plaats, "^(1e|eerste)", "!F!"), "^(2e|tweede)", "!T!"), "^(3e|derde)", "!D!"), "^(sint|st)", "!S!"), "([a-z0-9])", "$1~"), "~$", ""), "a", "(a|[^a-z0-9 ]{1,3})"), "e", "(e|[^a-z0-9 ]{1,3})"), "i", "(i|[^a-z0-9 ]{1,3})"), "o", "(o|[^a-z0-9 ]{1,3})"), "u", "(u|[^a-z0-9 ]{1,3})"), "!F!", "(1e|eerste)~"), "!T!", "(2e|tweede)~"), "!D!", "(3e|derde)~"), "!S!", "(st|sint)~"), "~$", ""), "~", "[^a-z0-9]*"), "") AS ?pn_plaats)
+        BIND(IF(?n_plaats != "", REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(?n_plaats, "^(1e|eerste)", "!"), "^(2e|tweede)", "@"), "^(3e|derde)", "%"), "^(sint|st)", "&"), "([b-df-hj-np-tv-z])\\1", "$1"), "sch", "SG"), "sh$", "SG"), "ch", "G"), "ck", "K"), "ph", "F"), "th", "T"), "dt", "T"), "ij", "Y"), "ei", "Y"), "ey", "Y"), "ae", "A"), "aa", "A"), "au", "W"), "ou", "W"), "oe", "Q"), "oo", "O"), "ee", "E"), "uu", "U"), "c", "K"), "k", "K"), "q", "K"), "g", "G"), "d", "T"), "t", "T"), "f", "F"), "v", "F"), "z", "S"), "s", "S"), "y", "Y"), "a", "A"), "o", "O"), "e", "E"), "u", "U"), "i", "I"), "([A-Za-z0-9!@%&])", "$1~"), "([bhjlmnprwx])~", "$1+~"), "G", "(ch|g)+"), "K", "(ck|c|k|q)+"), "F", "(ph|f|v)+"), "T", "(dt|th|d|t)+"), "S", "(z|s)+"), "Y", "(ij|ei|ey|y|[^a-z0-9 ]{1,3})"), "A", "(ae|aa|a|[^a-z0-9 ]{1,3})"), "W", "(au|ou)"), "Q", "(oe|oo|o|u)"), "O", "(oo|oe|o|[^a-z0-9 ]{1,3})"), "E", "(ee|e|[^a-z0-9 ]{1,3})"), "U", "(uu|u|[^a-z0-9 ]{1,3})"), "I", "(ie|i|y|[^a-z0-9 ]{1,3})"), "!", "(1e|eerste)"), "@", "(2e|tweede)"), "%", "(3e|derde)"), "&", "(st|sint)"), "~$", ""), "~", "[^a-z0-9]*"), "") AS ?pf_plaats)
+        BIND(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(LCASE(COALESCE(STR($gemeente), "")), "à", "a"), "á", "a"), "â", "a"), "ä", "a"), "è", "e"), "é", "e"), "ê", "e"), "ë", "e"), "ì", "i"), "í", "i"), "î", "i"), "ï", "i"), "ò", "o"), "ó", "o"), "ô", "o"), "ö", "o"), "ù", "u"), "ú", "u"), "û", "u"), "ü", "u"), "’", ""), "‘", ""), "[^a-z0-9]+", "") AS ?n_gemeente)
+        BIND(IF(?n_gemeente != "", REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(?n_gemeente, "^(1e|eerste)", "!F!"), "^(2e|tweede)", "!T!"), "^(3e|derde)", "!D!"), "^(sint|st)", "!S!"), "([a-z0-9])", "$1~"), "~$", ""), "a", "(a|[^a-z0-9 ]{1,3})"), "e", "(e|[^a-z0-9 ]{1,3})"), "i", "(i|[^a-z0-9 ]{1,3})"), "o", "(o|[^a-z0-9 ]{1,3})"), "u", "(u|[^a-z0-9 ]{1,3})"), "!F!", "(1e|eerste)~"), "!T!", "(2e|tweede)~"), "!D!", "(3e|derde)~"), "!S!", "(st|sint)~"), "~$", ""), "~", "[^a-z0-9]*"), "") AS ?pn_gemeente)
+        BIND(IF(?n_gemeente != "", REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(?n_gemeente, "^(1e|eerste)", "!"), "^(2e|tweede)", "@"), "^(3e|derde)", "%"), "^(sint|st)", "&"), "([b-df-hj-np-tv-z])\\1", "$1"), "sch", "SG"), "sh$", "SG"), "ch", "G"), "ck", "K"), "ph", "F"), "th", "T"), "dt", "T"), "ij", "Y"), "ei", "Y"), "ey", "Y"), "ae", "A"), "aa", "A"), "au", "W"), "ou", "W"), "oe", "Q"), "oo", "O"), "ee", "E"), "uu", "U"), "c", "K"), "k", "K"), "q", "K"), "g", "G"), "d", "T"), "t", "T"), "f", "F"), "v", "F"), "z", "S"), "s", "S"), "y", "Y"), "a", "A"), "o", "O"), "e", "E"), "u", "U"), "i", "I"), "([A-Za-z0-9!@%&])", "$1~"), "([bhjlmnprwx])~", "$1+~"), "G", "(ch|g)+"), "K", "(ck|c|k|q)+"), "F", "(ph|f|v)+"), "T", "(dt|th|d|t)+"), "S", "(z|s)+"), "Y", "(ij|ei|ey|y|[^a-z0-9 ]{1,3})"), "A", "(ae|aa|a|[^a-z0-9 ]{1,3})"), "W", "(au|ou)"), "Q", "(oe|oo|o|u)"), "O", "(oo|oe|o|[^a-z0-9 ]{1,3})"), "E", "(ee|e|[^a-z0-9 ]{1,3})"), "U", "(uu|u|[^a-z0-9 ]{1,3})"), "I", "(ie|i|y|[^a-z0-9 ]{1,3})"), "!", "(1e|eerste)"), "@", "(2e|tweede)"), "%", "(3e|derde)"), "&", "(st|sint)"), "~$", ""), "~", "[^a-z0-9]*"), "") AS ?pf_gemeente)
+        BIND(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(LCASE(COALESCE(STR($provincie), "")), "à", "a"), "á", "a"), "â", "a"), "ä", "a"), "è", "e"), "é", "e"), "ê", "e"), "ë", "e"), "ì", "i"), "í", "i"), "î", "i"), "ï", "i"), "ò", "o"), "ó", "o"), "ô", "o"), "ö", "o"), "ù", "u"), "ú", "u"), "û", "u"), "ü", "u"), "’", ""), "‘", ""), "[^a-z0-9]+", "") AS ?n_provincie)
+        BIND(IF(?n_provincie != "", REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(?n_provincie, "^(1e|eerste)", "!F!"), "^(2e|tweede)", "!T!"), "^(3e|derde)", "!D!"), "^(sint|st)", "!S!"), "([a-z0-9])", "$1~"), "~$", ""), "a", "(a|[^a-z0-9 ]{1,3})"), "e", "(e|[^a-z0-9 ]{1,3})"), "i", "(i|[^a-z0-9 ]{1,3})"), "o", "(o|[^a-z0-9 ]{1,3})"), "u", "(u|[^a-z0-9 ]{1,3})"), "!F!", "(1e|eerste)~"), "!T!", "(2e|tweede)~"), "!D!", "(3e|derde)~"), "!S!", "(st|sint)~"), "~$", ""), "~", "[^a-z0-9]*"), "") AS ?pn_provincie)
+        BIND(IF(?n_provincie != "", REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(?n_provincie, "^(1e|eerste)", "!"), "^(2e|tweede)", "@"), "^(3e|derde)", "%"), "^(sint|st)", "&"), "([b-df-hj-np-tv-z])\\1", "$1"), "sch", "SG"), "sh$", "SG"), "ch", "G"), "ck", "K"), "ph", "F"), "th", "T"), "dt", "T"), "ij", "Y"), "ei", "Y"), "ey", "Y"), "ae", "A"), "aa", "A"), "au", "W"), "ou", "W"), "oe", "Q"), "oo", "O"), "ee", "E"), "uu", "U"), "c", "K"), "k", "K"), "q", "K"), "g", "G"), "d", "T"), "t", "T"), "f", "F"), "v", "F"), "z", "S"), "s", "S"), "y", "Y"), "a", "A"), "o", "O"), "e", "E"), "u", "U"), "i", "I"), "([A-Za-z0-9!@%&])", "$1~"), "([bhjlmnprwx])~", "$1+~"), "G", "(ch|g)+"), "K", "(ck|c|k|q)+"), "F", "(ph|f|v)+"), "T", "(dt|th|d|t)+"), "S", "(z|s)+"), "Y", "(ij|ei|ey|y|[^a-z0-9 ]{1,3})"), "A", "(ae|aa|a|[^a-z0-9 ]{1,3})"), "W", "(au|ou)"), "Q", "(oe|oo|o|u)"), "O", "(oo|oe|o|[^a-z0-9 ]{1,3})"), "E", "(ee|e|[^a-z0-9 ]{1,3})"), "U", "(uu|u|[^a-z0-9 ]{1,3})"), "I", "(ie|i|y|[^a-z0-9 ]{1,3})"), "!", "(1e|eerste)"), "@", "(2e|tweede)"), "%", "(3e|derde)"), "&", "(st|sint)"), "~$", ""), "~", "[^a-z0-9]*"), "") AS ?pf_provincie)
+        BIND(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(LCASE(COALESCE(STR($naam), "")), "à", "a"), "á", "a"), "â", "a"), "ä", "a"), "è", "e"), "é", "e"), "ê", "e"), "ë", "e"), "ì", "i"), "í", "i"), "î", "i"), "ï", "i"), "ò", "o"), "ó", "o"), "ô", "o"), "ö", "o"), "ù", "u"), "ú", "u"), "û", "u"), "ü", "u"), "’", ""), "‘", ""), "[^a-z0-9]+", "") AS ?n_naam)
+        BIND(IF(?n_naam != "", REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(?n_naam, "^(1e|eerste)", "!F!"), "^(2e|tweede)", "!T!"), "^(3e|derde)", "!D!"), "^(sint|st)", "!S!"), "([a-z0-9])", "$1~"), "~$", ""), "a", "(a|[^a-z0-9 ]{1,3})"), "e", "(e|[^a-z0-9 ]{1,3})"), "i", "(i|[^a-z0-9 ]{1,3})"), "o", "(o|[^a-z0-9 ]{1,3})"), "u", "(u|[^a-z0-9 ]{1,3})"), "!F!", "(1e|eerste)~"), "!T!", "(2e|tweede)~"), "!D!", "(3e|derde)~"), "!S!", "(st|sint)~"), "~$", ""), "~", "[^a-z0-9]*"), "") AS ?pn_naam)
+        BIND(IF(?n_naam != "", REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(?n_naam, "^(1e|eerste)", "!"), "^(2e|tweede)", "@"), "^(3e|derde)", "%"), "^(sint|st)", "&"), "([b-df-hj-np-tv-z])\\1", "$1"), "sch", "SG"), "sh$", "SG"), "ch", "G"), "ck", "K"), "ph", "F"), "th", "T"), "dt", "T"), "ij", "Y"), "ei", "Y"), "ey", "Y"), "ae", "A"), "aa", "A"), "au", "W"), "ou", "W"), "oe", "Q"), "oo", "O"), "ee", "E"), "uu", "U"), "c", "K"), "k", "K"), "q", "K"), "g", "G"), "d", "T"), "t", "T"), "f", "F"), "v", "F"), "z", "S"), "s", "S"), "y", "Y"), "a", "A"), "o", "O"), "e", "E"), "u", "U"), "i", "I"), "([A-Za-z0-9!@%&])", "$1~"), "([bhjlmnprwx])~", "$1+~"), "G", "(ch|g)+"), "K", "(ck|c|k|q)+"), "F", "(ph|f|v)+"), "T", "(dt|th|d|t)+"), "S", "(z|s)+"), "Y", "(ij|ei|ey|y|[^a-z0-9 ]{1,3})"), "A", "(ae|aa|a|[^a-z0-9 ]{1,3})"), "W", "(au|ou)"), "Q", "(oe|oo|o|u)"), "O", "(oo|oe|o|[^a-z0-9 ]{1,3})"), "E", "(ee|e|[^a-z0-9 ]{1,3})"), "U", "(uu|u|[^a-z0-9 ]{1,3})"), "I", "(ie|i|y|[^a-z0-9 ]{1,3})"), "!", "(1e|eerste)"), "@", "(2e|tweede)"), "%", "(3e|derde)"), "&", "(st|sint)"), "~$", ""), "~", "[^a-z0-9]*"), "") AS ?pf_naam)
+
+        ?bag ceo:volledigAdres ?adres ;
+             ceo:huisnummer ?hnr .
+        OPTIONAL { ?bag ceo:huisletter ?hl }
+        OPTIONAL { ?bag ceo:huisnummerToevoeging ?ht }
+        OPTIONAL { ?bag ceo:woonplaatsnaam ?wp }
+        BIND(REPLACE(STR(?hnr), "^\\s*([0-9]+).*$", "$1") AS ?hnrCijfers)
+        FILTER(?qHnr = "" || ?hnrCijfers = ?qHnr)
+        BIND(LCASE(REPLACE(IF(BOUND(?hl) || BOUND(?ht),
+                              CONCAT(COALESCE(STR(?hl), ""), COALESCE(STR(?ht), "")),
+                              REPLACE(STR(?hnr), "^\\s*[0-9]+", "")), "[^A-Za-z0-9]", "")) AS ?toev)
+        FILTER(?qToev = "" || ?toev = ?qToev)
+        BIND(IF(?pn_plaats = "", 0, IF(REGEX(LCASE(STR(COALESCE(STR(?wp), ""))), ?pn_plaats), 2, IF(REGEX(LCASE(STR(COALESCE(STR(?wp), ""))), ?pf_plaats), 1, -1))) AS ?sPlaats)
+        FILTER(?sPlaats >= 0)
+
+        # A3. monument, gemeente, provincie, naam
+        ?br ceo:heeftBAGRelatie ?bag .
+        ?rijksmonument ceo:heeftBasisregistratieRelatie ?br ;
+                       ceo:rijksmonumentnummer ?monumentnummer .
+        FILTER(REGEX(STR(?monumentnummer), "^[0-9]+$"))   # in CEO staat soms ook de monumentenregister-URL in dit veld
+        OPTIONAL { ?br ceo:gemeentenaam ?gemNaam }
+        OPTIONAL { ?br ceo:heeftGemeente ?gemUri }
+        OPTIONAL { ?br ceo:heeftProvincie ?provUri }
+        OPTIONAL { ?rijksmonument ceo:heeftNaam/ceo:naam ?naamRaw }
+        BIND(COALESCE(STR(?gemNaam), REPLACE(REPLACE(STRAFTER(STR(?gemUri), "/terms/"), "_\\(gemeente\\)", ""), "_", " "), "") AS ?gemeenteNaam)
+        BIND(REPLACE(REPLACE(COALESCE(STRAFTER(STR(?provUri), "/terms/"), ""), "_\\(provincie\\)", ""), "_", " ") AS ?provincieNaam)
+        BIND(COALESCE(STR(?naamRaw), "") AS ?monumentNaam)
+        BIND(IF(?pn_gemeente = "", 0, IF(REGEX(LCASE(STR(?gemeenteNaam)), ?pn_gemeente), 2, IF(REGEX(LCASE(STR(?gemeenteNaam)), ?pf_gemeente), 1, -1))) AS ?sGem)
+        FILTER(?sGem >= 0)
+        BIND(IF(?pn_provincie = "", 0, IF(REGEX(LCASE(STR(?provincieNaam)), ?pn_provincie), 2, IF(REGEX(LCASE(STR(?provincieNaam)), ?pf_provincie), 1, -1))) AS ?sProv)
+        FILTER(?sProv >= 0)
+        BIND(IF(?pn_naam = "", 0, IF(REGEX(LCASE(STR(?monumentNaam)), ?pn_naam), 2, IF(REGEX(LCASE(STR(?monumentNaam)), ?pf_naam), 1, -1))) AS ?sNaam)
+        FILTER(?sNaam >= 0)
+        BIND(?sStraat != 1 && ?sPlaats != 1 && ?sGem != 1 && ?sProv != 1 && ?sNaam != 1 AS ?exact)
+      }
+      UNION
+      {
+        # ===== B. monumenten ZONDER BAG-adres: alleen te vinden op naam =====
+        BIND(REPLACE(COALESCE(STR($rijksmonumentnummer), ""), "[^0-9]", "") AS ?qNrB)
+        FILTER(?qNrB = "")
+        {
+          SELECT ?rijksmonument ?naamB ?sNaam WHERE {
+            FILTER(COALESCE(STR($straat), "") = "" && COALESCE(STR($postcode), "") = ""
+                   && COALESCE(STR($huisnummer), "") = "" && COALESCE(STR($toevoeging), "") = ""
+                   && COALESCE(STR($plaats), "") = "")
+            {
+              # binnen een complex (naam verfijnt)
+              BIND(REPLACE(COALESCE(STR($complexnummer), ""), "[^0-9]", "") AS ?qCxB)
+              ?cxB ceo:complexnummer ?qCxB .
+              { ?rijksmonument ceo:isOnderdeelVanComplex ?cxB } UNION { ?rijksmonument ceo:isHoofdobjectVanComplex ?cxB }
+              OPTIONAL { ?rijksmonument ceo:heeftNaam/ceo:naam ?naamB0 }
+              BIND(COALESCE(STR(?naamB0), "") AS ?naamB)
+              BIND(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(LCASE(COALESCE(STR($naam), "")), "à", "a"), "á", "a"), "â", "a"), "ä", "a"), "è", "e"), "é", "e"), "ê", "e"), "ë", "e"), "ì", "i"), "í", "i"), "î", "i"), "ï", "i"), "ò", "o"), "ó", "o"), "ô", "o"), "ö", "o"), "ù", "u"), "ú", "u"), "û", "u"), "ü", "u"), "’", ""), "‘", ""), "[^a-z0-9]+", "") AS ?n_naam)
+              BIND(IF(?n_naam != "", REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(?n_naam, "^(1e|eerste)", "!F!"), "^(2e|tweede)", "!T!"), "^(3e|derde)", "!D!"), "^(sint|st)", "!S!"), "([a-z0-9])", "$1~"), "~$", ""), "a", "(a|[^a-z0-9 ]{1,3})"), "e", "(e|[^a-z0-9 ]{1,3})"), "i", "(i|[^a-z0-9 ]{1,3})"), "o", "(o|[^a-z0-9 ]{1,3})"), "u", "(u|[^a-z0-9 ]{1,3})"), "!F!", "(1e|eerste)~"), "!T!", "(2e|tweede)~"), "!D!", "(3e|derde)~"), "!S!", "(st|sint)~"), "~$", ""), "~", "[^a-z0-9]*"), "") AS ?pn_naam)
+              BIND(IF(?n_naam != "", REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(?n_naam, "^(1e|eerste)", "!"), "^(2e|tweede)", "@"), "^(3e|derde)", "%"), "^(sint|st)", "&"), "([b-df-hj-np-tv-z])\\1", "$1"), "sch", "SG"), "sh$", "SG"), "ch", "G"), "ck", "K"), "ph", "F"), "th", "T"), "dt", "T"), "ij", "Y"), "ei", "Y"), "ey", "Y"), "ae", "A"), "aa", "A"), "au", "W"), "ou", "W"), "oe", "Q"), "oo", "O"), "ee", "E"), "uu", "U"), "c", "K"), "k", "K"), "q", "K"), "g", "G"), "d", "T"), "t", "T"), "f", "F"), "v", "F"), "z", "S"), "s", "S"), "y", "Y"), "a", "A"), "o", "O"), "e", "E"), "u", "U"), "i", "I"), "([A-Za-z0-9!@%&])", "$1~"), "([bhjlmnprwx])~", "$1+~"), "G", "(ch|g)+"), "K", "(ck|c|k|q)+"), "F", "(ph|f|v)+"), "T", "(dt|th|d|t)+"), "S", "(z|s)+"), "Y", "(ij|ei|ey|y|[^a-z0-9 ]{1,3})"), "A", "(ae|aa|a|[^a-z0-9 ]{1,3})"), "W", "(au|ou)"), "Q", "(oe|oo|o|u)"), "O", "(oo|oe|o|[^a-z0-9 ]{1,3})"), "E", "(ee|e|[^a-z0-9 ]{1,3})"), "U", "(uu|u|[^a-z0-9 ]{1,3})"), "I", "(ie|i|y|[^a-z0-9 ]{1,3})"), "!", "(1e|eerste)"), "@", "(2e|tweede)"), "%", "(3e|derde)"), "&", "(st|sint)"), "~$", ""), "~", "[^a-z0-9]*"), "") AS ?pf_naam)
+              BIND(IF(?pn_naam = "", 0, IF(REGEX(LCASE(STR(?naamB)), ?pn_naam), 2, IF(REGEX(LCASE(STR(?naamB)), ?pf_naam), 1, -1))) AS ?sNaam)
+              FILTER(?sNaam >= 0)
+            }
+            UNION
+            {
+              # op naam
+              BIND(REPLACE(COALESCE(STR($complexnummer), ""), "[^0-9]", "") AS ?qCxN)
+              FILTER(?qCxN = "")
+              BIND(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(LCASE(COALESCE(STR($naam), "")), "à", "a"), "á", "a"), "â", "a"), "ä", "a"), "è", "e"), "é", "e"), "ê", "e"), "ë", "e"), "ì", "i"), "í", "i"), "î", "i"), "ï", "i"), "ò", "o"), "ó", "o"), "ô", "o"), "ö", "o"), "ù", "u"), "ú", "u"), "û", "u"), "ü", "u"), "’", ""), "‘", ""), "[^a-z0-9]+", "") AS ?n_naam)
+              BIND(IF(?n_naam != "", REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(?n_naam, "^(1e|eerste)", "!F!"), "^(2e|tweede)", "!T!"), "^(3e|derde)", "!D!"), "^(sint|st)", "!S!"), "([a-z0-9])", "$1~"), "~$", ""), "a", "(a|[^a-z0-9 ]{1,3})"), "e", "(e|[^a-z0-9 ]{1,3})"), "i", "(i|[^a-z0-9 ]{1,3})"), "o", "(o|[^a-z0-9 ]{1,3})"), "u", "(u|[^a-z0-9 ]{1,3})"), "!F!", "(1e|eerste)~"), "!T!", "(2e|tweede)~"), "!D!", "(3e|derde)~"), "!S!", "(st|sint)~"), "~$", ""), "~", "[^a-z0-9]*"), "") AS ?pn_naam)
+              BIND(IF(?n_naam != "", REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(?n_naam, "^(1e|eerste)", "!"), "^(2e|tweede)", "@"), "^(3e|derde)", "%"), "^(sint|st)", "&"), "([b-df-hj-np-tv-z])\\1", "$1"), "sch", "SG"), "sh$", "SG"), "ch", "G"), "ck", "K"), "ph", "F"), "th", "T"), "dt", "T"), "ij", "Y"), "ei", "Y"), "ey", "Y"), "ae", "A"), "aa", "A"), "au", "W"), "ou", "W"), "oe", "Q"), "oo", "O"), "ee", "E"), "uu", "U"), "c", "K"), "k", "K"), "q", "K"), "g", "G"), "d", "T"), "t", "T"), "f", "F"), "v", "F"), "z", "S"), "s", "S"), "y", "Y"), "a", "A"), "o", "O"), "e", "E"), "u", "U"), "i", "I"), "([A-Za-z0-9!@%&])", "$1~"), "([bhjlmnprwx])~", "$1+~"), "G", "(ch|g)+"), "K", "(ck|c|k|q)+"), "F", "(ph|f|v)+"), "T", "(dt|th|d|t)+"), "S", "(z|s)+"), "Y", "(ij|ei|ey|y|[^a-z0-9 ]{1,3})"), "A", "(ae|aa|a|[^a-z0-9 ]{1,3})"), "W", "(au|ou)"), "Q", "(oe|oo|o|u)"), "O", "(oo|oe|o|[^a-z0-9 ]{1,3})"), "E", "(ee|e|[^a-z0-9 ]{1,3})"), "U", "(uu|u|[^a-z0-9 ]{1,3})"), "I", "(ie|i|y|[^a-z0-9 ]{1,3})"), "!", "(1e|eerste)"), "@", "(2e|tweede)"), "%", "(3e|derde)"), "&", "(st|sint)"), "~$", ""), "~", "[^a-z0-9]*"), "") AS ?pf_naam)
+              FILTER(?n_naam != "")
+              ?rijksmonument ceo:heeftNaam/ceo:naam ?naamB .
+              BIND(IF(?pn_naam = "", 0, IF(REGEX(LCASE(STR(?naamB)), ?pn_naam), 2, IF(REGEX(LCASE(STR(?naamB)), ?pf_naam), 1, -1))) AS ?sNaam)
+              FILTER(?sNaam >= 0)
+            }
+          }
+        }
+        FILTER NOT EXISTS { ?rijksmonument ceo:heeftBasisregistratieRelatie/ceo:heeftBAGRelatie ?xBag }
+        ?rijksmonument a ceo:Rijksmonument ;
+                       ceo:rijksmonumentnummer ?monumentnummer .
+        FILTER(REGEX(STR(?monumentnummer), "^[0-9]+$"))   # in CEO staat soms ook de monumentenregister-URL in dit veld
+        BIND(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(LCASE(COALESCE(STR($gemeente), "")), "à", "a"), "á", "a"), "â", "a"), "ä", "a"), "è", "e"), "é", "e"), "ê", "e"), "ë", "e"), "ì", "i"), "í", "i"), "î", "i"), "ï", "i"), "ò", "o"), "ó", "o"), "ô", "o"), "ö", "o"), "ù", "u"), "ú", "u"), "û", "u"), "ü", "u"), "’", ""), "‘", ""), "[^a-z0-9]+", "") AS ?n_gemeente)
+        BIND(IF(?n_gemeente != "", REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(?n_gemeente, "^(1e|eerste)", "!F!"), "^(2e|tweede)", "!T!"), "^(3e|derde)", "!D!"), "^(sint|st)", "!S!"), "([a-z0-9])", "$1~"), "~$", ""), "a", "(a|[^a-z0-9 ]{1,3})"), "e", "(e|[^a-z0-9 ]{1,3})"), "i", "(i|[^a-z0-9 ]{1,3})"), "o", "(o|[^a-z0-9 ]{1,3})"), "u", "(u|[^a-z0-9 ]{1,3})"), "!F!", "(1e|eerste)~"), "!T!", "(2e|tweede)~"), "!D!", "(3e|derde)~"), "!S!", "(st|sint)~"), "~$", ""), "~", "[^a-z0-9]*"), "") AS ?pn_gemeente)
+        BIND(IF(?n_gemeente != "", REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(?n_gemeente, "^(1e|eerste)", "!"), "^(2e|tweede)", "@"), "^(3e|derde)", "%"), "^(sint|st)", "&"), "([b-df-hj-np-tv-z])\\1", "$1"), "sch", "SG"), "sh$", "SG"), "ch", "G"), "ck", "K"), "ph", "F"), "th", "T"), "dt", "T"), "ij", "Y"), "ei", "Y"), "ey", "Y"), "ae", "A"), "aa", "A"), "au", "W"), "ou", "W"), "oe", "Q"), "oo", "O"), "ee", "E"), "uu", "U"), "c", "K"), "k", "K"), "q", "K"), "g", "G"), "d", "T"), "t", "T"), "f", "F"), "v", "F"), "z", "S"), "s", "S"), "y", "Y"), "a", "A"), "o", "O"), "e", "E"), "u", "U"), "i", "I"), "([A-Za-z0-9!@%&])", "$1~"), "([bhjlmnprwx])~", "$1+~"), "G", "(ch|g)+"), "K", "(ck|c|k|q)+"), "F", "(ph|f|v)+"), "T", "(dt|th|d|t)+"), "S", "(z|s)+"), "Y", "(ij|ei|ey|y|[^a-z0-9 ]{1,3})"), "A", "(ae|aa|a|[^a-z0-9 ]{1,3})"), "W", "(au|ou)"), "Q", "(oe|oo|o|u)"), "O", "(oo|oe|o|[^a-z0-9 ]{1,3})"), "E", "(ee|e|[^a-z0-9 ]{1,3})"), "U", "(uu|u|[^a-z0-9 ]{1,3})"), "I", "(ie|i|y|[^a-z0-9 ]{1,3})"), "!", "(1e|eerste)"), "@", "(2e|tweede)"), "%", "(3e|derde)"), "&", "(st|sint)"), "~$", ""), "~", "[^a-z0-9]*"), "") AS ?pf_gemeente)
+        BIND(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(LCASE(COALESCE(STR($provincie), "")), "à", "a"), "á", "a"), "â", "a"), "ä", "a"), "è", "e"), "é", "e"), "ê", "e"), "ë", "e"), "ì", "i"), "í", "i"), "î", "i"), "ï", "i"), "ò", "o"), "ó", "o"), "ô", "o"), "ö", "o"), "ù", "u"), "ú", "u"), "û", "u"), "ü", "u"), "’", ""), "‘", ""), "[^a-z0-9]+", "") AS ?n_provincie)
+        BIND(IF(?n_provincie != "", REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(?n_provincie, "^(1e|eerste)", "!F!"), "^(2e|tweede)", "!T!"), "^(3e|derde)", "!D!"), "^(sint|st)", "!S!"), "([a-z0-9])", "$1~"), "~$", ""), "a", "(a|[^a-z0-9 ]{1,3})"), "e", "(e|[^a-z0-9 ]{1,3})"), "i", "(i|[^a-z0-9 ]{1,3})"), "o", "(o|[^a-z0-9 ]{1,3})"), "u", "(u|[^a-z0-9 ]{1,3})"), "!F!", "(1e|eerste)~"), "!T!", "(2e|tweede)~"), "!D!", "(3e|derde)~"), "!S!", "(st|sint)~"), "~$", ""), "~", "[^a-z0-9]*"), "") AS ?pn_provincie)
+        BIND(IF(?n_provincie != "", REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(?n_provincie, "^(1e|eerste)", "!"), "^(2e|tweede)", "@"), "^(3e|derde)", "%"), "^(sint|st)", "&"), "([b-df-hj-np-tv-z])\\1", "$1"), "sch", "SG"), "sh$", "SG"), "ch", "G"), "ck", "K"), "ph", "F"), "th", "T"), "dt", "T"), "ij", "Y"), "ei", "Y"), "ey", "Y"), "ae", "A"), "aa", "A"), "au", "W"), "ou", "W"), "oe", "Q"), "oo", "O"), "ee", "E"), "uu", "U"), "c", "K"), "k", "K"), "q", "K"), "g", "G"), "d", "T"), "t", "T"), "f", "F"), "v", "F"), "z", "S"), "s", "S"), "y", "Y"), "a", "A"), "o", "O"), "e", "E"), "u", "U"), "i", "I"), "([A-Za-z0-9!@%&])", "$1~"), "([bhjlmnprwx])~", "$1+~"), "G", "(ch|g)+"), "K", "(ck|c|k|q)+"), "F", "(ph|f|v)+"), "T", "(dt|th|d|t)+"), "S", "(z|s)+"), "Y", "(ij|ei|ey|y|[^a-z0-9 ]{1,3})"), "A", "(ae|aa|a|[^a-z0-9 ]{1,3})"), "W", "(au|ou)"), "Q", "(oe|oo|o|u)"), "O", "(oo|oe|o|[^a-z0-9 ]{1,3})"), "E", "(ee|e|[^a-z0-9 ]{1,3})"), "U", "(uu|u|[^a-z0-9 ]{1,3})"), "I", "(ie|i|y|[^a-z0-9 ]{1,3})"), "!", "(1e|eerste)"), "@", "(2e|tweede)"), "%", "(3e|derde)"), "&", "(st|sint)"), "~$", ""), "~", "[^a-z0-9]*"), "") AS ?pf_provincie)
+        OPTIONAL { ?rijksmonument ceo:heeftBasisregistratieRelatie ?br .
+                   OPTIONAL { ?br ceo:gemeentenaam ?gemNaam }
+                   OPTIONAL { ?br ceo:heeftGemeente ?gemUri }
+                   OPTIONAL { ?br ceo:heeftProvincie ?provUri } }
+        BIND(STR(?naamB) AS ?monumentNaam)
+        BIND(COALESCE(STR(?gemNaam), REPLACE(REPLACE(STRAFTER(STR(?gemUri), "/terms/"), "_\\(gemeente\\)", ""), "_", " "), "") AS ?gemeenteNaam)
+        BIND(REPLACE(REPLACE(COALESCE(STRAFTER(STR(?provUri), "/terms/"), ""), "_\\(provincie\\)", ""), "_", " ") AS ?provincieNaam)
+        BIND(IF(?pn_gemeente = "", 0, IF(REGEX(LCASE(STR(?gemeenteNaam)), ?pn_gemeente), 2, IF(REGEX(LCASE(STR(?gemeenteNaam)), ?pf_gemeente), 1, -1))) AS ?sGem)
+        FILTER(?sGem >= 0)
+        BIND(IF(?pn_provincie = "", 0, IF(REGEX(LCASE(STR(?provincieNaam)), ?pn_provincie), 2, IF(REGEX(LCASE(STR(?provincieNaam)), ?pf_provincie), 1, -1))) AS ?sProv)
+        FILTER(?sProv >= 0)
+        BIND(0 AS ?sStraat)
+        BIND(0 AS ?sPlaats)
+        BIND(?sStraat != 1 && ?sPlaats != 1 && ?sGem != 1 && ?sProv != 1 && ?sNaam != 1 AS ?exact)
+      }
+      UNION
+      {
+        # ===== C. op rijksmonumentnummer (dan worden de andere zoekvelden genegeerd) =====
+        BIND(REPLACE(COALESCE(STR($rijksmonumentnummer), ""), "[^0-9]", "") AS ?monumentnummer)
+        ?rijksmonument ceo:rijksmonumentnummer ?monumentnummer .
+        ?rijksmonument a ceo:Rijksmonument .
+        OPTIONAL { ?rijksmonument ceo:heeftNaam/ceo:naam ?naamC }
+        OPTIONAL { ?rijksmonument ceo:heeftBasisregistratieRelatie ?br .
+                   OPTIONAL { ?br ceo:gemeentenaam ?gemNaam }
+                   OPTIONAL { ?br ceo:heeftGemeente ?gemUri }
+                   OPTIONAL { ?br ceo:heeftProvincie ?provUri }
+                   OPTIONAL { ?br ceo:heeftBAGRelatie ?bagC . ?bagC ceo:volledigAdres ?adres } }
+        BIND(COALESCE(STR(?naamC), "") AS ?monumentNaam)
+        BIND(COALESCE(STR(?gemNaam), REPLACE(REPLACE(STRAFTER(STR(?gemUri), "/terms/"), "_\\(gemeente\\)", ""), "_", " "), "") AS ?gemeenteNaam)
+        BIND(REPLACE(REPLACE(COALESCE(STRAFTER(STR(?provUri), "/terms/"), ""), "_\\(provincie\\)", ""), "_", " ") AS ?provincieNaam)
+        BIND(true AS ?exact)
+      }
+    }
+    GROUP BY ?monumentnummer ?rijksmonument
+    ORDER BY DESC(MAX(IF(?exact, 1, 0))) xsd:integer(?monumentnummer)
+    LIMIT 100
+  }
+  # alle actuele adressen van de gevonden monumenten
+  OPTIONAL { ?rijksmonument ceo:heeftBasisregistratieRelatie/ceo:heeftBAGRelatie ?bagAlle .
+             ?bagAlle ceo:volledigAdres ?adresAlle }
 }
-
-
-order by desc(?aantalRM) ?periode 
+GROUP BY ?monumentnummer ?rijksmonument ?matchtype
+ORDER BY DESC(?matchtype = "exact") xsd:integer(?monumentnummer)

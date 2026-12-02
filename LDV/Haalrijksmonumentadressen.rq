@@ -1,0 +1,34 @@
+#+ name: Haalrijksmonumentadressen
+#+ description: Haalt op locatiegegevens rijksmonument: adresgegevens, plaats, gemeente, provincie en complexnummer.
+#+ endpoint: https://api.linkeddata.cultureelerfgoed.nl/datasets/rce/cho/sparql
+
+PREFIX ceo: <https://linkeddata.cultureelerfgoed.nl/def/ceo#>
+PREFIX geo: <http://www.opengis.net/ont/geosparql#>
+
+# Beeldbank — kenmerken van één rijksmonument ophalen uit de LDV (rce/cho), om het record in Nexus te vullen/actualiseren.
+# Engine: Speedy. Hoort bij: RCE_Beeldbank_LDV_Haal_Rijksmonument_Adressen.rq (de adressen).
+# API-variabele: $rijksmonumentnummer (String Literal, verplicht), bv. 530604 — spaties e.d. worden genegeerd.
+# Uitvoer: één rij. geometriePunt = WKT-punt (lengte breedte, WGS84); bij meerdere punten wordt er één gekozen.
+# (Kenmerken en adressen zijn bewust twee queries: samen in één query plant Speedy ±17 s, apart ±0,5 s.)
+SELECT DISTINCT ?monumentnummer ?rijksmonument ?monumentNaam ?complexnummer
+       ?gemeenteNaam ?gemeenteUri ?provincieNaam ?provincieUri ?geometriePunt
+WHERE {
+  BIND(REPLACE(COALESCE(STR($rijksmonumentnummer), ""), "[^0-9]", "") AS ?monumentnummer)
+  ?rijksmonument ceo:rijksmonumentnummer ?monumentnummer .
+  ?rijksmonument a ceo:Rijksmonument .
+  OPTIONAL { ?rijksmonument ceo:heeftNaam/ceo:naam ?naamRaw }
+  OPTIONAL { ?rijksmonument ceo:isOnderdeelVanComplex ?cx . ?cx ceo:complexnummer ?cxRaw }
+  OPTIONAL { ?rijksmonument ceo:heeftBasisregistratieRelatie ?br .
+             OPTIONAL { ?br ceo:gemeentenaam ?gemNaam }
+             OPTIONAL { ?br ceo:heeftGemeente ?gemeenteUri }
+             OPTIONAL { ?br ceo:heeftProvincie ?provincieUri } }
+  OPTIONAL { ?rijksmonument ceo:heeftGeometrie/geo:asWKT ?wkt .
+             FILTER(STRSTARTS(LCASE(STR(?wkt)), "point"))
+             FILTER NOT EXISTS { ?rijksmonument ceo:heeftGeometrie/geo:asWKT ?wkt2 .
+                                 FILTER(STRSTARTS(LCASE(STR(?wkt2)), "point") && STR(?wkt2) < STR(?wkt)) } }
+  BIND(COALESCE(STR(?naamRaw), "") AS ?monumentNaam)
+  BIND(COALESCE(STR(?cxRaw), "") AS ?complexnummer)
+  BIND(COALESCE(STR(?gemNaam), REPLACE(REPLACE(STRAFTER(STR(?gemeenteUri), "/terms/"), "_\\(gemeente\\)", ""), "_", " "), "") AS ?gemeenteNaam)
+  BIND(REPLACE(REPLACE(COALESCE(STRAFTER(STR(?provincieUri), "/terms/"), ""), "_\\(provincie\\)", ""), "_", " ") AS ?provincieNaam)
+  BIND(COALESCE(STR(?wkt), "") AS ?geometriePunt)
+}

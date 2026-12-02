@@ -1,0 +1,35 @@
+#+ name: Haal-rijksmonument-op--kenmerken
+#+ description: Query voor Beeldbank die rijksmonument ophaalt — kenmerken: naam, complexnummer, gemeente, provincie, geometrie.
+#+ endpoint: https://api.linkeddata.cultureelerfgoed.nl/datasets/rce/cho/sparql
+
+PREFIX ceo: <https://linkeddata.cultureelerfgoed.nl/def/ceo#>
+
+# Beeldbank — actuele BAG-adressen van één rijksmonument ophalen uit de LDV (rce/cho), om het record in Nexus te vullen/actualiseren.
+# Engine: Speedy. Hoort bij: RCE_Beeldbank_LDV_Haal_Rijksmonument_Kenmerken.rq (naam, complex, gemeente, provincie, geometrie).
+# API-variabele: $rijksmonumentnummer (String Literal, verplicht), bv. 530604 — spaties e.d. worden genegeerd.
+# Uitvoer: één rij per adres. huisnummer = alleen cijfers; huisletter en huisnummertoevoeging apart (zoals in BAG/CEO).
+# Monument zonder BAG-adres: geen rijen.
+SELECT DISTINCT ?monumentnummer ?rijksmonument
+       ?straat ?huisnummer ?huisletter ?huisnummertoevoeging ?postcode ?plaats ?volledigAdres
+WHERE {
+  BIND(REPLACE(COALESCE(STR($rijksmonumentnummer), ""), "[^0-9]", "") AS ?monumentnummer)
+  ?rijksmonument ceo:rijksmonumentnummer ?monumentnummer .
+  ?rijksmonument a ceo:Rijksmonument .
+  OPTIONAL {
+    ?rijksmonument ceo:heeftBasisregistratieRelatie ?br .
+    OPTIONAL { ?br ceo:heeftBAGRelatie ?bag .
+               ?bag ceo:volledigAdres ?volledigAdres ;
+                    ceo:openbareRuimte ?straatRaw ;
+                    ceo:huisnummer ?hnrRaw ;
+                    ceo:woonplaatsnaam ?wpRaw .
+               OPTIONAL { ?bag ceo:postcode ?pcRaw }
+               OPTIONAL { ?bag ceo:huisletter ?huisletter }
+               OPTIONAL { ?bag ceo:huisnummerToevoeging ?huisnummertoevoeging } }
+  }
+  FILTER(BOUND(?bag))
+  BIND(STR(?straatRaw) AS ?straat)
+  BIND(REPLACE(STR(?hnrRaw), "^\\s*([0-9]+).*$", "$1") AS ?huisnummer)
+  BIND(COALESCE(STR(?pcRaw), "") AS ?postcode)
+  BIND(STR(?wpRaw) AS ?plaats)
+}
+ORDER BY ?straat ?huisnummer ?huisletter ?huisnummertoevoeging
