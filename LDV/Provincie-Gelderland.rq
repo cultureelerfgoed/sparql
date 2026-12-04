@@ -1,6 +1,4 @@
 #+ name: Provincie-Gelderland
-#+ endpoint: https://api.linkeddata.cultureelerfgoed.nl/datasets/RCE-Knowledge-Graph/RCE-Knowledge-Graph/sparql
-
 prefix ceo: <https://linkeddata.cultureelerfgoed.nl/def/ceo#>
 prefix graph: <https://linkeddata.cultureelerfgoed.nl/graph/>
 prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#>
