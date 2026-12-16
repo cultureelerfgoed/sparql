@@ -1,3 +1,5 @@
 #+ name: rijkscollectie
+#+ endpoint: https://api.linkeddata.cultureelerfgoed.nl/datasets/rce/rijkscollectie-rce/sparql
+
 CONSTRUCT { ?s ?p ?o }
 WHERE { ?s ?p ?o }
