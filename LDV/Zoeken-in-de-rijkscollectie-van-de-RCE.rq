@@ -1,0 +1,89 @@
+#+ name: Zoeken-in-de-rijkscollectie-van-de-RCE
+#+ description: - **maker**: een deel van de naam, bijvoorbeeld *mondriaan*
+#- - **titel**: een woord uit de titel, bijvoorbeeld *portret*
+#- - **onderwerp**: een trefwoord, bijvoorbeeld *landschap*
+#- - **jaarVan** en **jaarTot**: de periode waarin het werk is gemaakt
+#+ endpoint: https://api.linkeddata.cultureelerfgoed.nl/datasets/rce/rijkscollectie-rce/sparql
+
+PREFIX schema: <https://schema.org/>
+PREFIX xsd:    <http://www.w3.org/2001/XMLSchema#>
+PREFIX rdf:    <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
+
+# Zoeken in de kunstcollectie van de RCE (dataset rce/rijkscollectie-rce).
+# Weergave: Gallery. Toont alleen werken met een afbeelding, een tegel per werk.
+#
+# API-variabelen (alle Literal, niet verplicht, geen standaardwaarde nodig):
+#   ?maker      deel van de naam, bv. mondriaan
+#   ?titel      deel van de titel
+#   ?onderwerp  deel van een trefwoord, bv. landschap
+#   ?jaarVan    jaartal, bv. 1940
+#   ?jaarTot    jaartal, bv. 1945
+# Een leeg veld betekent: niet op dit veld filteren. Een leeg veld laat de
+# variabele ongebonden; COALESCE vangt dat op (zonder COALESCE geeft de
+# vergelijking een fout en valt elke rij weg).
+#
+# Bewust zonder GROUP BY: groeperen over alle werken kost 5 tot 20 seconden.
+# In plaats daarvan kiest de query per werk een afbeelding en een maker.
+
+SELECT ?s
+  (STRDT(CONCAT(
+    '<div style="font-family:sans-serif;font-size:13px;line-height:1.35">',
+    '<a href="', STR(?s), '" target="_blank">',
+    '<img src="', STR(?thumb), '" alt="" style="width:200px;height:200px;object-fit:contain;background:#f2f2f2">',
+    '</a>',
+    '<div style="font-weight:600;margin-top:6px">',
+      REPLACE(REPLACE(COALESCE(STR(?naam), "Zonder titel"), "&", "&amp;"), "<", "&lt;"),
+    '</div>',
+    '<div>',
+      REPLACE(REPLACE(COALESCE(STR(?makerNaam), ""), "&", "&amp;"), "<", "&lt;"),
+      IF(BOUND(?makerNaam) && EXISTS { ?s schema:creator ?c2 FILTER(?c2 != ?c) }, " e.a.", ""),
+    '</div>',
+    '<div>', COALESCE(STR(?datering), "ongedateerd"), '</div>',
+    '<div style="color:#555;font-size:11px;margin-top:6px">',
+      'Afbeelding: DAM van de RCE &middot; Gegevens: Linked Data Voorziening RCE<br>',
+      COALESCE(REPLACE(REPLACE(STR(?notice), "&", "&amp;"), "<", "&lt;"), "Auteursrechtelijk beschermd"),
+    '</div>',
+    '</div>'
+  ), rdf:HTML) AS ?widget)
+WHERE {
+  ?s a schema:CreativeWork ;
+     schema:associatedMedia ?media .
+  ?media schema:thumbnailUrl ?thumb .
+  # een afbeelding per werk
+  FILTER NOT EXISTS { ?s schema:associatedMedia ?media2 FILTER(STR(?media2) < STR(?media)) }
+
+  OPTIONAL { ?s schema:name ?naam }
+  OPTIONAL { ?s schema:temporal ?datering }
+  OPTIONAL { ?s schema:copyrightNotice ?notice }
+  # een maker per werk; bij meer makers volgt "e.a."
+  OPTIONAL {
+    ?s schema:creator ?c .
+    ?c schema:name ?makerNaam .
+    FILTER NOT EXISTS { ?s schema:creator ?c3 FILTER(STR(?c3) < STR(?c)) }
+  }
+
+  # Titel
+  FILTER(COALESCE(STR(?titel), "") = "" || CONTAINS(LCASE(STR(?naam)), LCASE(STR(?titel))))
+
+  # Maker: een van de makers van het werk
+  FILTER(COALESCE(STR(?maker), "") = "" || EXISTS {
+    ?s schema:creator/schema:name ?m
+    FILTER(CONTAINS(LCASE(STR(?m)), LCASE(STR(?maker))))
+  })
+
+  # Onderwerp: trefwoorden (additionalType) en thema's (about)
+  FILTER(COALESCE(STR(?onderwerp), "") = "" || EXISTS {
+    ?s (schema:additionalType|schema:about)/schema:name ?o
+    FILTER(CONTAINS(LCASE(STR(?o)), LCASE(STR(?onderwerp))))
+  })
+
+  # Jaar: datering is tekst, bv. "1917" of "1942/1944"; een periode telt mee
+  # zodra hij het gevraagde bereik raakt.
+  BIND(xsd:integer(REPLACE(STR(?datering), "^([0-9]{4}).*$", "$1")) AS ?jaar1)
+  BIND(COALESCE(xsd:integer(REPLACE(STR(?datering), "^.*/([0-9]{4}).*$", "$1")), ?jaar1) AS ?jaar2)
+  # Leeg of geen getal: 0 en 9999, dus geen grens.
+  BIND(COALESCE(xsd:integer(STR(?jaarVan)), 0) AS ?van)
+  BIND(COALESCE(xsd:integer(STR(?jaarTot)), 9999) AS ?tot)
+  FILTER((?van = 0 && ?tot = 9999)
+         || (BOUND(?jaar1) && ?jaar1 <= ?tot && ?jaar2 >= ?van))
+}
